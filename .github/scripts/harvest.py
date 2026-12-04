@@ -10,29 +10,41 @@ import cv2
 VIDEO_URL = "https://www.youtube.com/watch?v=FS7IPxmfEms"
 NODE_FILE = "dylj"
 SECONDS = int(os.environ.get("HARVEST_SECONDS", "45"))
-# Try specific itags first (231 = 480p video-only, as before), then generic
-# selectors. A single hard-coded format fails the whole run when YouTube
-# serves a different format list (e.g. from a datacenter IP), so fall back.
-FORMAT_SELECTORS = ["231", "230", "229", "bv[height<=720]", "bv[height<=480]", "best[height<=720]", "best"]
+# Try the web client first (231 = 480p video-only, as before), then the
+# Android player client, which uses a different API and different itags
+# (94 = 480p, 93 = 360p) and often does not hit YouTube's "Sign in to
+# confirm you're not a bot" check that datacenter IPs get on the web
+# client. A single hard-coded format/client fails the whole run, so fall
+# back through (client, format) pairs.
+ATTEMPTS = [
+    (None, "231"), (None, "230"), (None, "best"),
+    ("android", "94"), ("android", "93"), ("android", "best"),
+    ("android", "95"), ("ios", "best"),
+]
 
 
 def get_stream_url():
-    for sel in FORMAT_SELECTORS:
-        cmd = ["yt-dlp", "--js-runtimes", "node", "-f", sel, "-g", VIDEO_URL]
+    for client, sel in ATTEMPTS:
+        cmd = ["yt-dlp", "--js-runtimes", "node"]
+        if client:
+            cmd += ["--extractor-args", f"youtube:player_client={client}"]
+        cmd += ["-f", sel, "-g", VIDEO_URL]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
         if proc.returncode == 0 and proc.stdout.strip():
-            url = proc.stdout.strip().splitlines()[0]
-            print(f"format ok: {sel}")
+            url = proc.stdout.strip().splitlines()[-1]
+            print(f"format ok: client={client} format={sel}")
             return url
-        print(f"format failed: {sel}: {(proc.stderr or '').strip()[-300:]}")
+        print(f"format failed: client={client} format={sel}: {(proc.stderr or '').strip()[-300:]}")
     # Diagnose: list what YouTube actually offers from this runner.
-    proc = subprocess.run(
-        ["yt-dlp", "--js-runtimes", "node", "-F", VIDEO_URL],
-        capture_output=True, text=True, timeout=90,
-    )
-    print("yt-dlp -F output:")
-    print(proc.stdout[-2000:])
-    print(proc.stderr[-2000:])
+    for client in (None, "android"):
+        args = ["yt-dlp", "--js-runtimes", "node"]
+        if client:
+            args += ["--extractor-args", f"youtube:player_client={client}"]
+        args += ["-F", VIDEO_URL]
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=90)
+        print(f"yt-dlp -F output (client={client}):")
+        print(proc.stdout[-1500:])
+        print(proc.stderr[-1500:])
     raise SystemExit("no usable stream format from yt-dlp")
 
 
